@@ -1,0 +1,255 @@
+---
+title: "Capstone: Modeling Demographics of Fraud & Robocall Losses"
+output: html_document
+---
+
+# Setup
+
+```{r setup, message=FALSE, warning=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+
+#Data Manipulation
+library(tidyverse)
+library(janitor)
+
+#Modeling and Diagnostics
+library(car) 
+library(lmtest) 
+library(glmnet)
+library(sandwich)
+
+#Visualization
+library(corrplot) 
+
+#Import, downloaded state demographics as regular csv
+StateDemo <- read.csv("State Demographics(Sheet1).csv",
+                      header       = TRUE,
+                      check.names  = FALSE,
+                      fileEncoding = "latin1")%>%
+  remove_empty(which = "cols") %>%
+  rename_with(str_trim)
+
+#Subset to 2024 only
+StateDemo2024 <- StateDemo %>%  dplyr::filter(Year == 2024)
+```
+
+# Data Prep
+
+```{r data-prep}
+# Response variable: Reported Losses (IC3) in dollars.
+# Demographic variables
+demo_vars <- StateDemo %>%
+  dplyr::select(where(is.numeric)) %>%
+  dplyr::select(-Year,
+         -`Reported Losses (IC3) in dollars`,
+         -contains("IC3"),
+         -contains("Victim"),
+         -contains("Loss"),
+         -contains("Amount"),
+          -contains("DNC"),
+         -contains("Complaints")) %>%
+  colnames()
+
+#Full Data: Demographic variables and Reported Losses (IC3) in dollars
+StateDemoClean <- StateDemo %>%
+  dplyr::select(State, Year, all_of(demo_vars), "Reported Losses (IC3) in dollars") %>%
+  mutate(across(-c(State, Year), as.numeric)) %>% 
+  mutate(
+    partial_population = `15-19`  + `20-24` + `55-59`+ `60-64`+`65-74`+ `75-84` + `85+`,
+    losses_per_100k = (`Reported Losses (IC3) in dollars` / partial_population) * 100000,
+    log_losses = log(losses_per_100k))
+
+#2024: Demographic variables and Reported Losses (IC3) in dollars
+StateDemoClean2024 <- StateDemo2024 %>%
+  dplyr::select(State, Year, all_of(demo_vars), "Reported Losses (IC3) in dollars") %>%
+  mutate(across(everything(), as.numeric)) %>% 
+  mutate(
+    partial_population = `15-19`  + `20-24` + `55-59`+ `60-64`+`65-74`+ `75-84` + `85+`,
+    losses_per_100k = (`Reported Losses (IC3) in dollars` / partial_population) * 100000,
+    log_losses = log(losses_per_100k))
+
+# Correlation matrix of demographic predictors, helps justify automated variable selection
+cor_matrix <- cor(as.data.frame(apply(StateDemoClean2024[, demo_vars], 2, as.numeric)),
+                  use = "complete.obs")
+corrplot(cor_matrix,
+         method = "color",
+         type = "upper",
+         tl.cex = 0.5,
+         tl.srt = 45,
+         mar = c(0, 0, 2, 0),
+         tl.col = "black",
+         title = "Correlation Matrix of Demographic Predictors")
+```
+
+## Variable Selection
+
+```{r fig.width=9, fig.height=7, out.width="100%"}
+# Define age group columns of interest.
+age_cols <- c("15-19", "20-24", "55-59", "60-64", "65-74", "75-84", "85+")
+
+# Raw age counts to proportions
+StateDemoClean2024 <- StateDemoClean2024 %>%
+  mutate(
+    partial_pop = rowSums(across(all_of(age_cols))),
+    across(all_of(age_cols), ~ . / partial_pop, .names = "{.col}_pct")
+  )
+# Final Predictor list
+demo_vars_final <- c(
+  paste0(age_cols, "_pct"),
+  demo_vars[!demo_vars %in% c(age_cols, "Median Earnings: Bachelor's Degree")]
+)
+# Partial pop is not in predictor list
+demo_vars_final <- demo_vars_final[demo_vars_final != "partial_pop"]
+# Just intercept
+mod_null <- lm(log_losses ~ 1, data = StateDemoClean2024)
+
+# Full model: all candidate predictors, serves as upper bound
+mod_full <- lm(log_losses ~ ., 
+               data = StateDemoClean2024[, c("log_losses", demo_vars_final)])
+
+# k = 2 specifies standard AIC penalty (vs. k = log(n) for BIC).
+# AIC is preferred over BIC here because BIC's stronger penalty for
+# additional predictors + conservative at n = 50.
+Demo_2024_mod <- step(mod_null, 
+                      scope = list(lower = mod_null, upper = mod_full),
+                      direction = "both", 
+                      k = 2)
+summary(Demo_2024_mod)
+#Insignificant predictors manually removed.
+Demo_2024_final <- lm(log_losses ~ 
+                        `Median Earnings: Graduate or professional degree` +
+                        `Poverty Rate: Some college or associate's degree`,
+                      data = StateDemoClean2024)
+summary(Demo_2024_final)
+
+vif(Demo_2024_final)
+shapiro.test(residuals(Demo_2024_final))
+bptest(Demo_2024_final)
+par(mfrow = c(2,2)); plot(Demo_2024_final); par(mfrow = c(1,1))
+coeftest(Demo_2024_final, vcov = vcovHC(Demo_2024_final, type = "HC3"))
+```
+
+# Interaction included in the model
+
+```{r}
+
+# Interaction model signficance
+Demo_2024_interaction <- lm(log_losses ~ `Median Earnings: Graduate or professional degree`*`Poverty Rate: Some college or associate's degree`,
+                      data = StateDemoClean2024)
+summary(Demo_2024_final);summary(Demo_2024_interaction)
+
+# Interaction term is not significant 
+anova(Demo_2024_final, Demo_2024_interaction)
+# The interaction term is not significant and the main model should just be two additive predictors.
+```
+
+# Panel Regression
+
+Model that will most likely explore Between effects, Fixed effects, and Mundlak.
+- Between effects: which states have higher losses based on their demographic profile? Will help capture the cross-sectional story.
+- Fixed effects: within the same state, do year-to-year changes in demographics predict changes in losses ?
+- Mundlak: answers both.
+
+```{r}
+library(plm)
+library(lmtest)
+library(sandwich)
+
+# Step 1 — Panel data object (already done, but confirm index is correct)
+panel_data <- pdata.frame(StateDemo, index = c("State", "Year"))
+
+# Step 2 — Fixed Effects model
+panel_fe <- plm(log(Reported.Losses..IC3..in.dollars) ~
+                  X75.84 +
+                  X15.19 +
+                  HS.Graduate.or.Higher..45.64. +
+                  Median.Earnings..Graduate.or.professional.degree +
+                  Medical...Perscriptions..DNC. +
+                  Median.Earnings..HS.Graduate,
+                data   = panel_data,
+                model  = "within",
+                effect = "individual")
+
+summary(panel_fe)
+
+# Step 3 — Random Effects model
+panel_re <- plm(log(Reported.Losses..IC3..in.dollars) ~
+                  X75.84 +
+                  X15.19 +
+                  HS.Graduate.or.Higher..45.64. +
+                  Median.Earnings..Graduate.or.professional.degree +
+                  Medical...Perscriptions..DNC. +
+                  Median.Earnings..HS.Graduate,
+                data   = panel_data,
+                model  = "random")
+
+# Step 4 — Hausman test
+phtest(panel_fe, panel_re)
+
+# Step 5 — Clustered SEs on the FE model
+coeftest(panel_fe, vcov = vcovHC(panel_fe, type = "HC3", method = "arellano"))
+
+# Step 6 — Two-way FE (state + year)
+panel_twoway <- plm(log(Reported.Losses..IC3..in.dollars) ~
+                      X75.84 +
+                      X15.19 +
+                      HS.Graduate.or.Higher..45.64. +
+                      Median.Earnings..Graduate.or.professional.degree +
+                      Medical...Perscriptions..DNC. +
+                      Median.Earnings..HS.Graduate,
+                    data   = panel_data,
+                    model  = "within",
+                    effect = "twoways")
+
+# Step 7 — Test whether year effects add anything
+pFtest(panel_twoway, panel_fe)
+
+```
+
+Mundlak
+
+```{r}
+# Step 1 — Add Mundlak means to StateDemo BEFORE creating pdata.frame
+StateDemo_mundlak <- StateDemo %>%
+  group_by(State) %>%
+  mutate(
+    mean_HS45     = mean(HS.Graduate.or.Higher..45.64.,                    na.rm = TRUE),
+    mean_EarnGrad = mean(Median.Earnings..Graduate.or.professional.degree, na.rm = TRUE),
+    mean_Medical  = mean(Medical...Perscriptions..DNC.,                    na.rm = TRUE),
+    mean_EarnHS   = mean(Median.Earnings..HS.Graduate,                     na.rm = TRUE),
+    mean_7584     = mean(X75.84,                                           na.rm = TRUE),
+    mean_1519     = mean(X15.19,                                           na.rm = TRUE)
+  ) %>%
+  ungroup()
+
+# Step 2 — NOW create pdata.frame
+panel_data2 <- pdata.frame(StateDemo_mundlak, index = c("State", "Year"))
+
+# Confirm: should show n=52, T=6
+pdim(panel_data2)
+
+# Step 3 — Re-run Mundlak
+panel_mundlak <- plm(log(Reported.Losses..IC3..in.dollars) ~
+                       X75.84 + X15.19 +
+                       HS.Graduate.or.Higher..45.64. +
+                       Median.Earnings..Graduate.or.professional.degree +
+                       Medical...Perscriptions..DNC. +
+                       Median.Earnings..HS.Graduate +
+                       mean_7584 + mean_1519 +
+                       mean_HS45 + mean_EarnGrad +
+                       mean_Medical + mean_EarnHS,
+                     data          = panel_data2,
+                     model         = "random",
+                     random.method = "walhus")
+
+summary(panel_mundlak)
+coeftest(panel_mundlak, vcov = vcovHC(panel_mundlak, type = "HC3", method = "arellano"))
+
+# Step 4 — Joint test of Mundlak terms (Hausman equivalent)
+library(car)
+linearHypothesis(panel_mundlak,
+                 c("mean_7584 = 0", "mean_1519 = 0",
+                   "mean_HS45 = 0", "mean_EarnGrad = 0",
+                   "mean_Medical = 0", "mean_EarnHS = 0"))
+```
+
