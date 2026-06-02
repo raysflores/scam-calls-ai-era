@@ -1,0 +1,99 @@
+---
+title: "Capstone Modeling Process"
+author: "Ray Santiago"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+library(tidyverse)
+library(dplyr)
+library(ggplot2)
+library(janitor)
+library(lmtest)
+
+
+#Downloaded as CSV UTF-8
+StateDemo <- read.csv("State Demographics(Sheet1).csv", 
+                      header = TRUE, 
+                      check.names = FALSE,
+                      fileEncoding = "UTF-8-BOM")
+
+#Cleaning: was having formatting issues in mine. 
+StateDemo <- StateDemo %>% remove_empty(which = "cols")
+
+StateDemo$ai_period <- ifelse(StateDemo$Year >= 2022, 1, 0)
+
+StateDemo_Trimmed <- StateDemo %>% select(State, where(is.numeric))
+
+```
+
+## Model 1
+Note for self: AI isn't being tracked anywhere in the dataset, what if we use the amount of data centers total in every state and add that to the project state demographics or county data. 
+
+Build a composite Fraud Vulnerability Index — a scored, mappable metric combining elderly population share, education levels, internet access gaps, and your model's predicted complaint rates. Then layer in FCC broadband deployment data and the CDC's Social Vulnerability Index (both free and public) to add dimensions your current data doesn't capture.
+
+
+```{r}
+#Model 1
+mod1  <- lm(`Reported Losses (IC3) in dollars` ~ 
+              Year + 
+              `15-19` + `60-64` + `75-84` + 
+              `Median Earnings: Some college or associate's degree` + 
+                    `Median Earnings: Bachelor's Degree` + 
+                    `Median Earnings: Graduate or professional degree` + 
+                    `Number of Complaints Filed by Individuals 60+(IC3)`  +
+                    `Confidence/Romance: Victim Count (IC3)` + 
+                    `Data Breach: Victim Loss (IC3)` 
+                   + `Tech Support: Victim Count (IC3)` +  
+                    `Under 20: Victim Count (IC3)` +  
+                    `Identity Theft: Victim Count (IC3)` + 
+                    `Medical & Perscriptions (DNC)` + `Imposters (DNC)`+
+                    `Reducing Debt (DNC)` + ai_period, data = StateDemo_Trimmed)
+summary(mod1)
+
+shapiro.test(residuals(mod1))
+```
+
+Alarms: RSE in the millions, R-square also prob inflated.
+
+After doing a little research(claude reminding me of the assumptions of regression), it became apparent SLR or MLR aren't going to work, when modeling with this data. **Observations obv aren't independent and residuals aren't normally distributed.** I tried log transforming, but we still can't do SLR/MLR.
+
+
+
+
+## Panel Model regression 
+
+```{r}
+library(plm)
+library(lmtest)
+library(sandwich)
+# 1 — per-capita outcome
+StateDemo_Trimmed$partial_pop <- StateDemo_Trimmed$`15-19` + StateDemo_Trimmed$`20-24` +
+  StateDemo_Trimmed$`55-59` + StateDemo_Trimmed$`60-64` + StateDemo_Trimmed$`65-74` +
+  StateDemo_Trimmed$`75-84` + StateDemo_Trimmed$`85+`
+
+StateDemo_Trimmed$gov_imp_per100k <-
+  (StateDemo_Trimmed$`Government Impersonation: Victim Count (IC3)` /
+   StateDemo_Trimmed$partial_pop) * 100000
+
+# 2 — correct ai_period
+StateDemo_Trimmed$ai_period_corrected <- as.integer(StateDemo_Trimmed$Year >= 2023)
+
+# 3 — two-way FE via lm directly, no pdata.frame needed
+mod_fe <- lm(
+  gov_imp_per100k ~
+    `65-74` +
+    `75-84` +
+    `Bachelor's Degree or Higher (65 and older)` +
+    `Median Earnings: Graduate or professional degree` +
+    `Poverty Rate: Less than HS` +
+    ai_period_corrected +
+    factor(State) +    # state fixed effects
+    factor(Year),      # year fixed effects
+  data = StateDemo_Trimmed
+)
+summary(mod_fe)
+# 4 — clustered SEs by state
+coeftest(mod_fe, vcov = vcovCL(mod_fe, cluster = ~State))
+```

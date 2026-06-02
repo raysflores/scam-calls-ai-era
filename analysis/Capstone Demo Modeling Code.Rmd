@@ -1,0 +1,257 @@
+---
+title: "Scam Calls in the Age of AI — Demographic Modeling"
+author: "Ray Santiago"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    df_print: paged
+    toc: true
+    toc_float: true
+    collapsed: true
+    number_section: false
+    theme: united
+---
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      tidy = FALSE)
+options(width = 120)
+
+```
+
+## Packages
+
+```{r cars}
+#Data Manipulation
+library(tidyverse)
+library(janitor)
+
+#Modeling and Diagnostics
+library(car) 
+library(lmtest) 
+library(glmnet)
+library(sandwich)
+library(plm)        
+
+#Visualization
+library(corrplot) 
+
+#Import, downloaded state demographics as regular csv
+
+#Subset to 2024 only
+# StateDemo2024 <- StateDemo %>%  dplyr::filter(Year == 2024)
+```
+
+## Load State and County Data
+
+```{r}
+# Load data
+StateDemo <- read.csv("State Demographics(Sheet1).csv", 
+                      check.names = FALSE, 
+                      fileEncoding = "UTF-8-BOM")
+StateDemo <- StateDemo[, colnames(StateDemo) != ""]
+
+CountyDemo <- read.csv("County Analysis(Master Copy).csv", 
+                       check.names = FALSE, 
+                       fileEncoding = "UTF-8-BOM")
+CountyDemo <- CountyDemo[, colnames(CountyDemo) != ""]  # fix: use CountyDemo not StateDemo
+
+# Prep
+CountyDemo <- CountyDemo %>%
+  mutate(
+    Complaints = as.numeric(gsub(",", "", Complaints)),
+    Population = as.numeric(Population),
+    across(-c(State, County, Year, `FIPS County Code`), 
+           ~ suppressWarnings(as.numeric(.)))
+  ) %>%
+  mutate(
+    complaints_per_100k = (Complaints / Population) * 100000,
+    log_complaints      = log(complaints_per_100k + 1)
+  ) %>%
+  filter(!is.na(log_complaints), Population > 0)
+
+# Define predictor vars
+county_demo_vars <- CountyDemo %>%
+  dplyr::select(where(is.numeric)) %>%
+  dplyr::select(
+    -Year, -Complaints, -Population,
+    -complaints_per_100k, -log_complaints,
+    -contains("FIPS")
+  ) %>%
+  colnames()
+
+Florida <- CountyDemo %>% filter(State == "Florida")
+Georgia <- CountyDemo %>% filter(State == "Georgia")
+
+Florida_2024 <- Florida %>% filter(Year == 2024)
+Georgia_2024 <- Georgia %>% filter(Year == 2024)
+```
+
+## Defining Predictor Variables and Clean Data
+```{r}
+# Response variable: Reported Losses (IC3) in dollars.
+# Demographic variables
+demo_vars <- StateDemo %>%
+  dplyr::select(where(is.numeric)) %>%
+  dplyr::select(-Year,
+         -`Reported Losses (IC3) in dollars`,
+         -contains("IC3"),
+         -contains("Victim"),
+         -contains("Loss"),
+         -contains("Amount"),
+          -contains("DNC"),
+         -contains("Complaints")) %>%
+  colnames()
+#Full panel: Demographic variables and Reported Losses (IC3) in dollars
+StateDemoClean <- StateDemo %>%
+  dplyr::select(State, Year, all_of(demo_vars), 
+                "Reported Losses (IC3) in dollars",
+                "Medical & Perscriptions (DNC)") %>%   # add it back explicitly
+  mutate(across(-c(State, Year), as.numeric)) %>%
+  mutate(
+    partial_population = `15-19` + `20-24` + `55-59` + `60-64` + `65-74` + `75-84` + `85+`,
+    losses_per_100k    = (`Reported Losses (IC3) in dollars` / partial_population) * 100000,
+    log_losses         = log(losses_per_100k)
+  )
+
+panel_data <- pdata.frame(StateDemoClean, index = c("State", "Year"))
+
+#2024: Demographic variables and Reported Losses (IC3) in dollars
+StateDemo2024 <- StateDemoClean %>% filter(Year ==2024)
+
+StateDemoClean2024 <- StateDemo2024 %>%
+  dplyr::select(State, Year, all_of(demo_vars), "Reported Losses (IC3) in dollars") %>%
+  mutate(across(-c(State, Year), as.numeric)) %>% 
+  mutate(
+    partial_population = `15-19`  + `20-24` + `55-59`+ `60-64`+`65-74`+ `75-84` + `85+`,
+    losses_per_100k = (`Reported Losses (IC3) in dollars` / partial_population) * 100000,
+    log_losses = log(losses_per_100k))
+```
+
+## Correlation Matrix
+```{r}
+cor_matrix <- cor(as.data.frame(apply(StateDemoClean2024[, demo_vars], 2, as.numeric)),
+                  use  = "complete.obs")
+corrplot(cor_matrix,
+         method = "color",
+         type = "upper",
+         tl.cex = 0.5,
+         tl.srt = 45,
+         mar = c(0, 0, 2, 0),
+         tl.col = "black",
+         title = "Correlation Matrix of Demographic Predictors")
+```
+
+## 2024 Cross-Section: Variable Selection
+
+```{r}
+age_cols <- c("15-19", "20-24", "55-59", "60-64", "65-74", "75-84", "85+")
+
+StateDemoClean2024 <- StateDemoClean2024 %>%
+  mutate(
+    partial_pop = rowSums(across(all_of(age_cols))),
+    across(all_of(age_cols), ~ . / partial_pop, .names = "{.col}_pct")
+  )
+demo_vars_final <- c(paste0(age_cols, "_pct"),
+                     demo_vars[!demo_vars %in% c(age_cols, "Median Earnings: Bachelor's Degree")])
+
+mod_null <- lm(log_losses ~ 1, data = StateDemoClean2024)
+mod_full <- lm(log_losses ~ ., data = StateDemoClean2024[, c("log_losses", demo_vars_final)])
+
+Demo_2024_mod <- step(mod_null, scope = list(lower = mod_null, upper = mod_full),
+                      direction = "both", k = 2)
+summary(Demo_2024_mod)
+
+FinalDemo2024 <-  lm(formula = log_losses ~ `Median Earnings: Graduate or professional degree` + 
+    `Poverty Rate: Some college or associate's degree` , data = StateDemoClean2024)
+summary(FinalDemo2024)
+```
+```{r}
+# VIF — final model
+vif(FinalDemo2024)
+
+# Normality
+shapiro.test(residuals(FinalDemo2024))   
+
+# Homoscedasticity
+bptest(FinalDemo2024)                    
+
+# Diagnostic plots for final model
+par(mfrow = c(2, 2))
+plot(FinalDemo2024)
+par(mfrow = c(1, 1))
+
+# Robust standard errors on final model
+coeftest(FinalDemo2024, vcov = vcovHC(FinalDemo2024, type = "HC3"))
+```
+
+
+# Panel Regression
+```{r}
+library(plm)
+panel_data <- pdata.frame(StateDemoClean, index = c("State", "Year"))
+pdim(panel_data)
+
+# One-Way Fixed Effects
+panel_fe <- plm(
+  log_losses ~
+    X15.19 +
+    HS.Graduate.or.Higher..45.64. +
+    Median.Earnings..Graduate.or.professional.degree +
+    Median.Earnings..HS.Graduate,
+  data   = panel_data,
+  model  = "within",
+  effect = "individual"
+)
+summary(panel_fe)
+coeftest(panel_fe, vcov = vcovHC(panel_fe, type = "HC3", method = "arellano"))
+
+
+
+# Hausman test — RE must match FE predictors exactly
+panel_re <- plm(
+  log_losses ~
+    X15.19 +
+    HS.Graduate.or.Higher..45.64. +
+    Median.Earnings..Graduate.or.professional.degree +
+    Median.Earnings..HS.Graduate,
+  data  = panel_data,
+  model = "random"
+)
+phtest(panel_fe, panel_re)
+
+# Two-Way Fixed Effects
+panel_twoway <- plm(
+  log_losses ~
+    X15.19 +
+    HS.Graduate.or.Higher..45.64. +
+    Median.Earnings..Graduate.or.professional.degree +
+    Median.Earnings..HS.Graduate,
+  data   = panel_data,
+  model  = "within",
+  effect = "twoways"
+)
+summary(panel_twoway)
+pFtest(panel_twoway, panel_fe)
+coeftest(panel_twoway, vcov = vcovHC(panel_twoway, type = "HC3", method = "arellano"))
+```
+
+# County
+```{r}
+# Florida — single predictor (only 56 obs, keep simple)
+Florida_final <- lm(
+  log_complaints ~ `Median Earnings: Graduate or professional degree`,
+  data = Florida_2024
+)
+summary(Florida_final)
+
+# Georgia — two earnings predictors
+Georgia_final <- lm(
+  log_complaints ~
+    `Median Earnings: Graduate or professional degree`,
+  data = Georgia_2024
+)
+summary(Georgia_final)
+```
+```{r}
+
+

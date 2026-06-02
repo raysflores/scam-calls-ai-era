@@ -1,0 +1,285 @@
+---
+title: "Capstone EDA – Poverty & Median Earnings"
+author: "Raymond Santiago"
+date: "2026-03-11"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+## Load Data & Libraries
+
+```{r load}
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(scales)
+library(corrplot)
+
+StateDemographics <- read.csv("State_Demographics_3-10.csv")
+
+# Define column groups
+poverty_cols <- c(
+  "Poverty.Rate..Less.than.HS",
+  "Poverty.Rate..HS.graduate..includes.equivalency.",
+  "Poverty.Rate..Some.college.or.associate.s.degree",
+  "Poverty.Rate..Bachelor.s.degree.or.higher"
+)
+
+earnings_cols <- c(
+  "Median.Earnings..Less.than.HS.Graduate",
+  "Median.Earnings..HS.Graduate",
+  "Median.Earnings..Some.college.or.associate.s.degree",
+  "Median.Earnings..Bachelor.s.Degree",
+  "Median.Earnings..Graduate.or.professional.degree"
+)
+
+# Short labels for plotting
+poverty_labels <- c("< HS", "HS Graduate", "Some College", "Bachelor's+")
+earnings_labels <- c("< HS", "HS Graduate", "Some College", "Bachelor's", "Graduate")
+
+# Ensure numeric
+StateDemographics <- StateDemographics %>%
+  mutate(across(all_of(c(poverty_cols, earnings_cols)),
+                ~ suppressWarnings(as.numeric(as.character(.)))))
+```
+
+---
+
+## 1. Summary Statistics
+
+```{r summary}
+StateDemographics %>%
+  select(all_of(poverty_cols)) %>%
+  rename_with(~ poverty_labels) %>%
+  summary()
+
+StateDemographics %>%
+  select(all_of(earnings_cols)) %>%
+  rename_with(~ earnings_labels) %>%
+  summary()
+```
+
+---
+
+---
+
+## 3. Poverty Rate Distributions (Latest Year)
+
+```{r poverty-dist, fig.height=5, fig.width=9}
+#2024
+year2024 <- StateDemographics %>%
+  filter(Year == 2024, State != "Puerto Rico")
+year2024 %>%
+  select(State, all_of(poverty_cols)) %>%
+  pivot_longer(-State, names_to = "Education_Level", values_to = "Poverty_Rate") %>%
+  mutate(Education_Level = factor(Education_Level, levels = poverty_cols, labels = poverty_labels)) %>%
+  ggplot(aes(x = Poverty_Rate, fill = Education_Level)) +
+  geom_histogram(bins = 15, color = "white", alpha = 0.85, position = "dodge") +
+  labs(title = "Poverty Rate Distribution by Education Level (2024)",
+       x = "Poverty Rate (%)", y = "Number of States", fill = "Education Level")
+#2023
+year2023 <- StateDemographics %>%
+  filter(Year == 2023, State != "Puerto Rico")
+year2023 %>%
+  select(State, all_of(poverty_cols)) %>%
+  pivot_longer(-State, names_to = "Education_Level", values_to = "Poverty_Rate") %>%
+  mutate(Education_Level = factor(Education_Level, levels = poverty_cols, labels = poverty_labels)) %>%
+  ggplot(aes(x = Poverty_Rate, fill = Education_Level)) +
+  geom_histogram(bins = 15, color = "white", alpha = 0.85, position = "dodge") +
+  labs(title = "Poverty Rate Distribution by Education Level (2023)",
+       x = "Poverty Rate (%)", y = "Number of States", fill = "Education Level")+theme(legend.position = "none")
+
+```
+
+---
+
+## 4. Poverty Rate Boxplot by Education Level
+
+```{r poverty-boxplot, fig.height=4, fig.width=8}
+ggplot(poverty_long, aes(x = reorder(Education_Level, Poverty_Pct, median),
+                          y = Poverty_Pct, fill = Education_Level)) +
+  geom_boxplot(alpha = 0.75, outlier.color = "red", outlier.size = 2) +
+  coord_flip() +
+  labs(title = paste("Poverty Rate by Education Level (", latest_year, ")"),
+       x = NULL, y = "Poverty Rate (%)") +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+---
+
+## 5. Median Earnings Distribution (Latest Year)
+
+```{r earnings-dist, fig.height=6, fig.width=10}
+earnings_long <- df_latest %>%
+  select(State, all_of(earnings_cols)) %>%
+  pivot_longer(cols = all_of(earnings_cols),
+               names_to = "Education_Level",
+               values_to = "Median_Earnings") %>%
+  mutate(Education_Level = factor(Education_Level,
+                                  levels = earnings_cols,
+                                  labels = earnings_labels))
+
+ggplot(earnings_long, aes(x = Median_Earnings, fill = Education_Level)) +
+  geom_histogram(bins = 15, color = "white", alpha = 0.85) +
+  facet_wrap(~ Education_Level, scales = "free_y") +
+  scale_x_continuous(labels = dollar_format(scale = 1)) +
+  labs(title = paste("Median Earnings Distribution by Education Level (", latest_year, ")"),
+       x = "Median Earnings ($)", y = "Number of States") +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+---
+
+## 6. Median Earnings Boxplot by Education Level
+
+```{r earnings-boxplot, fig.height=4, fig.width=8}
+ggplot(earnings_long, aes(x = reorder(Education_Level, Median_Earnings, median),
+                           y = Median_Earnings, fill = Education_Level)) +
+  geom_boxplot(alpha = 0.75, outlier.color = "red", outlier.size = 2) +
+  coord_flip() +
+  scale_y_continuous(labels = dollar_format()) +
+  labs(title = paste("Median Earnings by Education Level (", latest_year, ")"),
+       x = NULL, y = "Median Earnings ($)") +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+---
+
+## 7. Poverty Rate vs. Median Earnings — Scatterplots
+
+```{r scatter-no-hs, fig.height=5, fig.width=8}
+ggplot(df_latest, aes(
+  x = Median.Earnings..Less.than.HS.Graduate,
+  y = Poverty.Rate..Less.than.HS * 100,
+  label = State)) +
+  geom_point(color = "steelblue", size = 2.5, alpha = 0.8) +
+  geom_smooth(method = "lm", se = TRUE, color = "red", linewidth = 0.8) +
+  geom_text(size = 2.3, vjust = -0.7, check_overlap = TRUE) +
+  scale_x_continuous(labels = dollar_format()) +
+  labs(title = paste("Poverty Rate vs. Median Earnings — Less than HS (", latest_year, ")"),
+       x = "Median Earnings: Less than HS ($)",
+       y = "Poverty Rate: Less than HS (%)") +
+  theme_minimal()
+```
+
+```{r scatter-bachelors, fig.height=5, fig.width=8}
+ggplot(df_latest, aes(
+  x = Median.Earnings..Bachelor.s.Degree,
+  y = Poverty.Rate..Bachelor.s.degree.or.higher * 100,
+  label = State)) +
+  geom_point(color = "darkorange", size = 2.5, alpha = 0.8) +
+  geom_smooth(method = "lm", se = TRUE, color = "red", linewidth = 0.8) +
+  geom_text(size = 2.3, vjust = -0.7, check_overlap = TRUE) +
+  scale_x_continuous(labels = dollar_format()) +
+  labs(title = paste("Poverty Rate vs. Median Earnings — Bachelor's Degree (", latest_year, ")"),
+       x = "Median Earnings: Bachelor's Degree ($)",
+       y = "Poverty Rate: Bachelor's Degree (%)") +
+  theme_minimal()
+```
+
+---
+
+## 8. Top 10 & Bottom 10 States by Poverty Rate (Less than HS)
+
+```{r top-bottom, fig.height=6, fig.width=8}
+df_ranked <- df_latest %>%
+  mutate(pov_pct = Poverty.Rate..Less.than.HS * 100) %>%
+  arrange(desc(pov_pct))
+
+top_bottom <- bind_rows(
+  head(df_ranked, 10) %>% mutate(Group = "Highest"),
+  tail(df_ranked, 10) %>% mutate(Group = "Lowest")
+)
+
+ggplot(top_bottom, aes(x = reorder(State, pov_pct), y = pov_pct, fill = Group)) +
+  geom_col(alpha = 0.85) +
+  coord_flip() +
+  scale_fill_manual(values = c("Highest" = "tomato", "Lowest" = "steelblue")) +
+  labs(title = paste("Top & Bottom 10 States: Poverty Rate — Less than HS (", latest_year, ")"),
+       x = NULL, y = "Poverty Rate (%)", fill = NULL) +
+  theme_minimal()
+```
+
+---
+
+## 9. Trend Over Time — Average Poverty Rate
+
+```{r trend-poverty, fig.height=5, fig.width=9}
+trend_poverty <- StateDemographics %>%
+  filter(State != "Puerto Rico") %>%
+  group_by(Year) %>%
+  summarise(across(all_of(poverty_cols), ~ mean(., na.rm = TRUE) * 100)) %>%
+  pivot_longer(cols = all_of(poverty_cols),
+               names_to = "Education_Level",
+               values_to = "Avg_Poverty_Rate") %>%
+  mutate(Education_Level = factor(Education_Level,
+                                  levels = poverty_cols,
+                                  labels = poverty_labels))
+
+ggplot(trend_poverty, aes(x = Year, y = Avg_Poverty_Rate,
+                           color = Education_Level, group = Education_Level)) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 2) +
+  scale_color_brewer(palette = "Set1") +
+  labs(title = "Average Poverty Rate Over Time by Education Level",
+       x = "Year", y = "Average Poverty Rate (%)", color = "Education Level") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+---
+
+## 10. Trend Over Time — Average Median Earnings
+
+```{r trend-earnings, fig.height=5, fig.width=9}
+trend_earnings <- StateDemographics %>%
+  filter(State != "Puerto Rico") %>%
+  group_by(Year) %>%
+  summarise(across(all_of(earnings_cols), ~ mean(., na.rm = TRUE))) %>%
+  pivot_longer(cols = all_of(earnings_cols),
+               names_to = "Education_Level",
+               values_to = "Avg_Earnings") %>%
+  mutate(Education_Level = factor(Education_Level,
+                                  levels = earnings_cols,
+                                  labels = earnings_labels))
+
+ggplot(trend_earnings, aes(x = Year, y = Avg_Earnings,
+                            color = Education_Level, group = Education_Level)) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 2) +
+  scale_y_continuous(labels = dollar_format()) +
+  scale_color_brewer(palette = "Set2") +
+  labs(title = "Average Median Earnings Over Time by Education Level",
+       x = "Year", y = "Average Median Earnings ($)", color = "Education Level") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+---
+
+## 11. Correlation Matrix — Poverty & Earnings
+
+```{r correlation, fig.height=6, fig.width=7}
+corr_df <- df_latest %>%
+  select(all_of(c(poverty_cols, earnings_cols))) %>%
+  na.omit()
+
+colnames(corr_df) <- c(
+  paste0("Pov: ", poverty_labels),
+  paste0("Earn: ", earnings_labels)
+)
+
+corr_matrix <- cor(corr_df, use = "complete.obs")
+
+corrplot(corr_matrix, method = "color", type = "upper",
+         addCoef.col = "black", number.cex = 0.65,
+         tl.cex = 0.75, tl.col = "black",
+         title = "Correlation: Poverty Rates & Median Earnings",
+         mar = c(0, 0, 2, 0))
+```

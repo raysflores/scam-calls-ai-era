@@ -1,0 +1,180 @@
+---
+title: "Capstone EDA"
+author: "Raymond Santiago"
+date: "2026-03-11"
+output: pdf_document
+---
+
+```{r setup, include=FALSE, message=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(scales)
+library(corrplot)
+```
+
+## Data
+
+```{r cars}
+StateDemographics <- read.csv("State_Demographics_3-10.csv", header = TRUE)
+
+poverty_cols <- c(
+  "Poverty.Rate..Less.than.HS",
+  "Poverty.Rate..HS.graduate..includes.equivalency.",
+  "Poverty.Rate..Some.college.or.associate.s.degree",
+  "Poverty.Rate..Bachelor.s.degree.or.higher"
+)
+
+earnings_cols <- c(
+  "Median.Earnings..Less.than.HS.Graduate",
+  "Median.Earnings..HS.Graduate",
+  "Median.Earnings..Some.college.or.associate.s.degree",
+  "Median.Earnings..Bachelor.s.Degree",
+  "Median.Earnings..Graduate.or.professional.degree"
+)
+
+poverty_labels <- c("< HS", "HS Graduate", "Some College", "Bachelor's+")
+earnings_labels <- c("< HS", "HS Graduate", "Some College", "Bachelor's", "Graduate")
+
+```
+
+## Summary Statistics
+
+```{r}
+#Poverty
+StateDemographics %>%
+  select(all_of(poverty_cols)) %>%
+  rename_with(~ poverty_labels) %>%
+  summary()
+#Median Earnings
+StateDemographics %>%
+  select(all_of(earnings_cols)) %>%
+  rename_with(~ earnings_labels) %>%
+  summary()
+```
+
+## Poverty Distributions
+
+```{r}
+#2024
+year2024 <- StateDemographics %>%
+  filter(Year == 2024, State != "Puerto Rico")
+
+year2024 %>%
+  select(State, all_of(poverty_cols)) %>%
+  pivot_longer(-State, names_to = "Education_Level", values_to = "Poverty_Rate") %>%
+  mutate(Education_Level = factor(Education_Level, levels = poverty_cols, 
+                                  labels = poverty_labels)) %>%
+  ggplot(aes(x = Poverty_Rate, fill = Education_Level)) +
+  geom_histogram(bins = 15, color = "white", position = "dodge") +
+  labs(title = "Poverty Rate Distribution by Education Level (2024)",
+       x = "Poverty Rate (%)", y = "Number of States", fill = "Education Level")
+#2023
+year2023 <- StateDemographics %>%
+  filter(Year == 2023, State != "Puerto Rico")
+
+year2023 %>%
+  select(State, all_of(poverty_cols)) %>%
+  pivot_longer(-State, names_to = "Education_Level", values_to = "Poverty_Rate") %>%
+  mutate(Education_Level = factor(Education_Level, levels = poverty_cols, 
+                                  labels = poverty_labels)) %>%
+ 
+   ggplot(aes(x = Poverty_Rate, fill = Education_Level)) +
+  geom_histogram(bins = 15, color = "white", position = "dodge") +
+  labs(title = "Poverty Rate Distribution by Education Level (2023)",
+       x = "Poverty Rate (%)", y = "Number of States", fill = "Education Level")+theme(legend.position = "none")
+```
+
+## Poverty Boxplots
+
+```{r}
+
+```
+
+## Median Income Distributions
+
+```{r}
+#2024
+year2024 %>%
+  select(State, all_of(earnings_cols)) %>%
+  pivot_longer(-State, names_to = "Education_Level", values_to = "Median_Earnings") %>%
+  mutate(Education_Level = factor(Education_Level, levels = earnings_cols, 
+                                  labels = earnings_labels)) %>%
+  
+  ggplot(aes(x = Median_Earnings, fill = Education_Level)) +
+  geom_histogram(bins = 15, color = "white", position = "dodge") +
+  labs(title = "Median Earnings Distribution by Education Level (2024)",
+       x = "Median Earnings (USD)", y = "Number of States", fill = "Education Level") 
+#2023
+year2023 %>%
+  select(State, all_of(earnings_cols)) %>%
+  pivot_longer(-State, names_to = "Education_Level", values_to = "Median_Earnings") %>%
+  mutate(Education_Level = factor(Education_Level, levels = earnings_cols, 
+                                  labels = earnings_labels)) %>%
+  
+  ggplot(aes(x = Median_Earnings, fill = Education_Level)) +
+  geom_histogram(bins = 15, color = "white", position = "dodge") +
+  labs(title = "Median Earnings Distribution by Education Level (2023)",
+       x = "Median Earnings (USD)", y = "Number of States", fill = "Education Level")+
+  theme(legend.position = "none") 
+```
+
+### Poverty Top States
+
+```{r}
+library(patchwork)
+# 2024
+pov2024<- year2024 %>%
+  slice_max(Poverty.Rate..Less.than.HS, n = 15) %>%
+  arrange(Poverty.Rate..Less.than.HS) %>%
+  mutate(State = factor(State, levels = State)) %>%
+  ggplot(aes(x = State, y = Poverty.Rate..Less.than.HS)) +
+  geom_col(fill = "cornflowerblue") +
+  coord_flip() +
+  labs(title = "Top 15 Territories: Highest Poverty Rate (< HS education)",
+       x = "State", y = "Poverty Rate (%) in 2024") +
+  theme_minimal()
+
+# 2023
+pov2023<- year2023 %>%
+  slice_max(Poverty.Rate..Less.than.HS, n = 15) %>%
+  arrange(Poverty.Rate..Less.than.HS) %>%
+  mutate(State = factor(State, levels = State)) %>%
+  ggplot(aes(x = State, y = Poverty.Rate..Less.than.HS)) +
+  geom_col(fill = "cornflowerblue") +
+  coord_flip() +
+  labs(y = "Poverty Rate (%) in 2023") +
+  theme_minimal()
+pov2024+pov2023
+```
+
+### Median Income Top States
+
+```{r}
+# 2024
+colnames
+# 2024
+MedIncome2024 <- year2024 %>%
+  slice_max(Median.Earnings..Less.than.HS.Graduate, n = 15) %>%
+  arrange(Median.Earnings..Less.than.HS.Graduate) %>%
+  mutate(State = factor(State, levels = State)) %>%
+  ggplot(aes(x = State, y = Median.Earnings..Less.than.HS.Graduate)) +
+  geom_col(fill = "cornflowerblue") +
+  coord_flip() +
+  labs(title = "Top 15 Territories: Highest Median Income (< HS education)",
+       x = "State", y = "Median income in 2024") +
+  theme_minimal()
+colnames(year2023)
+# 2023
+MedIncome2023<- year2023 %>%
+  slice_max(Median.Earnings..Less.than.HS.Graduate, n = 15) %>%
+  arrange(Median.Earnings..Less.than.HS.Graduate) %>%
+  mutate(State = factor(State, levels = State)) %>%
+  ggplot(aes(x = State, y = Median.Earnings..Less.than.HS.Graduate)) +
+  geom_col(fill = "cornflowerblue") +
+  coord_flip() +
+  labs(y = "Median income in 2023") +
+  theme_minimal()
+MedIncome2024+MedIncome2023
+```
